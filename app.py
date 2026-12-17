@@ -15,23 +15,23 @@ st.title("🏡 Interactive Property & Historical Aerial Auditor")
 
 PNOA_YEARS = {
     "Latest Official (2023/2024)": (
-        "https://ign.es",
+        "https://www.ign.es/wms-inspire/pnoa-ma",
         "OI.OrthoimageCoverage",
     ),
-    "2022": ("https://ign.es", "PNOA2022"),
-    "2021": ("https://ign.es", "PNOA2021"),
+    "2022": ("https://www.ign.es/wms/pnoa-historico", "PNOA2022"),
+    "2021": ("https://www.ign.es/wms/pnoa-historico", "PNOA2021"),
     "2018 (LUIB Cutoff Year)": (
-        "https://ign.es",
+        "https://www.ign.es/wms/pnoa-historico",
         "PNOA2018",
     ),
     "2015 (Pre-2018 Proof)": (
-        "https://ign.es",
+        "https://www.ign.es/wms/pnoa-historico",
         "PNOA2015",
     ),
-    "2012": ("https://ign.es", "PNOA2012"),
-    "2010": ("https://ign.es", "PNOA2010"),
-    "2008": ("https://ign.es", "PNOA2008"),
-    "2006": ("https://ign.es", "PNOA2006"),
+    "2012": ("https://www.ign.es/wms/pnoa-historico", "PNOA2012"),
+    "2010": ("https://www.ign.es/wms/pnoa-historico", "PNOA2010"),
+    "2008": ("https://www.ign.es/wms/pnoa-historico", "PNOA2008"),
+    "2006": ("https://www.ign.es/wms/pnoa-historico", "PNOA2006"),
 }
 
 @st.cache_data(ttl=3600)
@@ -40,36 +40,42 @@ def get_catastro_data(ref_cat: str):
     if len(rc14) < 14:
         return None
 
-    # Primary: Official Spanish Catastro OVC Endpoint (minhap.gob.es)
-    url = "https://minhap.gob.es"
+    # 1. Primary: Official Spanish Catastro OVC Web Service
+    ovc_urls = [
+        "https://minhap.gob.es",
+        "https://meh.es",
+    ]
     params = {"Provincia": "", "Municipio": "", "SRS": "EPSG:4326", "RC": rc14}
-    try:
-        resp = requests.get(url, params=params, timeout=10)
-        root = ET.fromstring(resp.content)
-        ns = {"cat": "http://meh.es"}
-        xcen = root.find(".//cat:xcen", ns)
-        ycen = root.find(".//cat:ycen", ns)
-        ldt = root.find(".//cat:ldt", ns)
-        if xcen is not None and ycen is not None:
-            return {
-                "lat": float(ycen.text),
-                "lon": float(xcen.text),
-                "address": ldt.text if ldt is not None else rc14,
-                "rc14": rc14,
-            }
-    except Exception:
-        pass
+    for url in ovc_urls:
+        try:
+            resp = requests.get(url, params=params, timeout=8)
+            if resp.status_code == 200:
+                root = ET.fromstring(resp.content)
+                ns = {"cat": "http://www.catastro.meh.es/"}
+                xcen = root.find(".//cat:xcen", ns)
+                ycen = root.find(".//cat:ycen", ns)
+                ldt = root.find(".//cat:ldt", ns)
+                if xcen is not None and ycen is not None:
+                    return {
+                        "lat": float(ycen.text),
+                        "lon": float(xcen.text),
+                        "address": ldt.text if ldt is not None else rc14,
+                        "rc14": rc14,
+                    }
+        except Exception:
+            continue
 
-    # Fallback: Spanish IGN CartoCiudad Geocoder
+    # 2. Fallback: Spanish IGN CartoCiudad Official Geocoder
     try:
-        cc_url = f"https://cartociudad.es{rc14}"
-        cc_resp = requests.get(cc_url, timeout=10).text
-        data = json.loads(cc_resp[cc_resp.find("(") + 1 : cc_resp.rfind(")")])
+        cc_url = "https://www.cartociudad.es/geocoder/api/geocoder/findJsonp"
+        cc_resp = requests.get(cc_url, params={"q": rc14}, timeout=10).text
+        json_str = cc_resp[cc_resp.find("(") + 1 : cc_resp.rfind(")")]
+        data = json.loads(json_str)
         if "lat" in data and "lng" in data:
             return {
                 "lat": float(data["lat"]),
                 "lon": float(data["lng"]),
-                "address": data.get("address", rc14),
+                "address": data.get("address") or data.get("muni") or rc14,
                 "rc14": rc14,
             }
     except Exception as e:
@@ -170,7 +176,7 @@ if prop:
 
         if show_catastro:
             folium.WmsTileLayer(
-                url="https://minhap.gob.es",
+                url="https://meh.es",
                 layers="Catastro",
                 name="Catastro Parcelas",
                 fmt="image/png",
