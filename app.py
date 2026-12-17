@@ -1,4 +1,4 @@
-import re
+import json
 import xml.etree.ElementTree as ET
 import folium
 from folium.plugins import SideBySideLayers
@@ -8,28 +8,40 @@ import requests
 import streamlit as st
 from streamlit_folium import st_folium
 
-st.set_page_config(page_title="Spain & Mallorca Property Auditor", layout="wide")
+st.set_page_config(
+    page_title="Spain & Mallorca Property Auditor", layout="wide"
+)
 st.title("🏡 Interactive Property & Historical Aerial Auditor")
 
 PNOA_YEARS = {
-    "Latest Official (2023/2024)": ("https://ign.es", "OI.OrthoimageCoverage"),
+    "Latest Official (2023/2024)": (
+        "https://ign.es",
+        "OI.OrthoimageCoverage",
+    ),
     "2022": ("https://ign.es", "PNOA2022"),
     "2021": ("https://ign.es", "PNOA2021"),
-    "2018 (LUIB Cutoff Year)": ("https://ign.es", "PNOA2018"),
-    "2015 (Pre-2018 Proof)": ("https://ign.es", "PNOA2015"),
+    "2018 (LUIB Cutoff Year)": (
+        "https://ign.es",
+        "PNOA2018",
+    ),
+    "2015 (Pre-2018 Proof)": (
+        "https://ign.es",
+        "PNOA2015",
+    ),
     "2012": ("https://ign.es", "PNOA2012"),
     "2010": ("https://ign.es", "PNOA2010"),
     "2008": ("https://ign.es", "PNOA2008"),
     "2006": ("https://ign.es", "PNOA2006"),
 }
 
-
 @st.cache_data(ttl=3600)
 def get_catastro_data(ref_cat: str):
     rc14 = ref_cat.strip().upper()[:14]
     if len(rc14) < 14:
         return None
-    url = "https://meh.es"
+
+    # Primary: Official Spanish Catastro OVC Endpoint (minhap.gob.es)
+    url = "https://minhap.gob.es"
     params = {"Provincia": "", "Municipio": "", "SRS": "EPSG:4326", "RC": rc14}
     try:
         resp = requests.get(url, params=params, timeout=10)
@@ -45,28 +57,50 @@ def get_catastro_data(ref_cat: str):
                 "address": ldt.text if ldt is not None else rc14,
                 "rc14": rc14,
             }
-    except Exception as e:
-        st.error(f"Catastro connection error: {e}")
-    return None
+    except Exception:
+        pass
 
+    # Fallback: Spanish IGN CartoCiudad Geocoder
+    try:
+        cc_url = f"https://cartociudad.es{rc14}"
+        cc_resp = requests.get(cc_url, timeout=10).text
+        data = json.loads(cc_resp[cc_resp.find("(") + 1 : cc_resp.rfind(")")])
+        if "lat" in data and "lng" in data:
+            return {
+                "lat": float(data["lat"]),
+                "lon": float(data["lng"]),
+                "address": data.get("address", rc14),
+                "rc14": rc14,
+            }
+    except Exception as e:
+        st.error(f"Lookup error: {e}")
+
+    return None
 
 def extract_pdf_text(uploaded_file):
     reader = PdfReader(uploaded_file)
     return "\n".join(page.extract_text() or "" for page in reader.pages)
 
-
 # --- SIDEBAR CONTROLS ---
 with st.sidebar:
     st.header("1. Property Lookup")
-    ref_input = st.text_input("Referencia Catastral (14 or 20 chars)", value="07036A004000930000MP")
+    ref_input = st.text_input(
+        "Referencia Catastral (14 or 20 chars)", value="07036A004000930000MP"
+    )
 
     st.header("2. Compare Historical Years")
-    year_left = st.selectbox("Left Side (Before)", list(PNOA_YEARS.keys()), index=4)
-    year_right = st.selectbox("Right Side (After)", list(PNOA_YEARS.keys()), index=0)
+    year_left = st.selectbox(
+        "Left Side (Before)", list(PNOA_YEARS.keys()), index=4
+    )
+    year_right = st.selectbox(
+        "Right Side (After)", list(PNOA_YEARS.keys()), index=0
+    )
 
     st.header("3. Official Overlays")
     show_catastro = st.checkbox("Catastro Parcel Boundaries", value=True)
-    show_ptm = st.checkbox("Mallorca PTM Zoning (SRG / ANEI / ARIP)", value=False)
+    show_ptm = st.checkbox(
+        "Mallorca PTM Zoning (SRG / ANEI / ARIP)", value=False
+    )
     ptm_opacity = st.slider("Zoning Opacity", 0.1, 1.0, 0.45)
 
     st.header("4. Buildability Calculator (SRG)")
@@ -76,32 +110,53 @@ with st.sidebar:
     max_pct = st.selectbox("Allowed Buildability %", [3.0, 2.0, 1.5], index=0)
 
     st.header("5. AI Legal Audit Settings")
-    api_key = st.text_input("OpenAI API Key (Optional)", type="password", placeholder="sk-...")
+    api_key = st.text_input(
+        "OpenAI API Key (Optional)", type="password", placeholder="sk-..."
+    )
     pdf_file = st.file_uploader("Upload Nota Simple PDF", type=["pdf"])
 
 # --- MAIN DISPLAY ---
 prop = get_catastro_data(ref_input)
 
 if prop:
-    st.success(f"**Property:** {prop['address']} | **GPS:** `{prop['lat']:.6f}, {prop['lon']:.6f}`")
+    st.success(
+        f"**Property:** {prop['address']} | **GPS:** `{prop['lat']:.6f}, {prop['lon']:.6f}`"
+    )
 
     map_col, calc_col = st.columns([3, 1])
 
     with map_col:
-        st.caption(f"Drag the vertical slider on the map to compare **{year_left}** (Left) vs. **{year_right}** (Right)")
-        m = folium.Map(location=[prop["lat"], prop["lon"]], zoom_start=18, max_zoom=21, tiles=None)
+        st.caption(
+            f"Drag the vertical slider on the map to compare **{year_left}** (Left) vs. **{year_right}** (Right)"
+        )
+        m = folium.Map(
+            location=[prop["lat"], prop["lon"]],
+            zoom_start=18,
+            max_zoom=21,
+            tiles=None,
+        )
 
         left_url, left_layer_name = PNOA_YEARS[year_left]
         layer_left = folium.WmsTileLayer(
-            url=left_url, layers=left_layer_name, name=f"Before ({year_left})", fmt="image/jpeg", transparent=False
+            url=left_url,
+            layers=left_layer_name,
+            name=f"Before ({year_left})",
+            fmt="image/jpeg",
+            transparent=False,
         ).add_to(m)
 
         right_url, right_layer_name = PNOA_YEARS[year_right]
         layer_right = folium.WmsTileLayer(
-            url=right_url, layers=right_layer_name, name=f"After ({year_right})", fmt="image/jpeg", transparent=False
+            url=right_url,
+            layers=right_layer_name,
+            name=f"After ({year_right})",
+            fmt="image/jpeg",
+            transparent=False,
         ).add_to(m)
 
-        SideBySideLayers(layer_left=layer_left, layer_right=layer_right).add_to(m)
+        SideBySideLayers(layer_left=layer_left, layer_right=layer_right).add_to(
+            m
+        )
 
         if show_ptm:
             folium.WmsTileLayer(
@@ -115,7 +170,7 @@ if prop:
 
         if show_catastro:
             folium.WmsTileLayer(
-                url="https://meh.es",
+                url="https://minhap.gob.es",
                 layers="Catastro",
                 name="Catastro Parcelas",
                 fmt="image/png",
@@ -123,7 +178,9 @@ if prop:
                 opacity=0.85,
             ).add_to(m)
 
-        folium.Marker([prop["lat"], prop["lon"]], tooltip=prop["rc14"]).add_to(m)
+        folium.Marker(
+            [prop["lat"], prop["lon"]], tooltip=prop["rc14"]
+        ).add_to(m)
         st_folium(m, width=950, height=600, returned_objects=[])
 
     with calc_col:
@@ -150,11 +207,17 @@ if prop:
 
     if st.button("🔍 Run AI Legal Audit", type="primary"):
         if not api_key:
-            st.warning("Please enter your OpenAI API key in the sidebar (Section 5) to run the AI audit.")
+            st.warning(
+                "Please enter your OpenAI API key in the sidebar (Section 5) to run the AI audit."
+            )
         elif not pdf_file:
-            st.warning("Please upload a Nota Simple PDF in the sidebar (Section 5) first.")
+            st.warning(
+                "Please upload a Nota Simple PDF in the sidebar (Section 5) first."
+            )
         else:
-            with st.spinner("Analyzing Nota Simple and urban planning parameters..."):
+            with st.spinner(
+                "Analyzing Nota Simple and urban planning parameters..."
+            ):
                 nota_text = extract_pdf_text(pdf_file)
                 client = OpenAI(api_key=api_key)
                 prompt = f"""
