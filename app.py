@@ -1,4 +1,4 @@
-import json
+import re
 import xml.etree.ElementTree as ET
 import folium
 from folium.plugins import SideBySideLayers
@@ -19,13 +19,13 @@ st.title("🏡 Interactive Property & Historical Aerial Auditor")
 IGN_LATEST = "https://" + "www.ign.es/wms-inspire/pnoa-ma"
 IGN_HIST = "https://" + "www.ign.es/wms/pnoa-historico"
 CAT_WMS = "https://" + "ovc.catastro.meh.es/Cartografia/WMS/ServidorWMS.aspx"
+CAT_WFS = "https://" + "ovc.catastro.meh.es/INSPIRE/wfsCP.aspx"
 IDEIB_PTM = (
     "https://"
     + "ideib.caib.es/geoserveis/services/public/GOIB_PTM_IB/MapServer/WMSServer"
 )
-CAT_OVC = (
-    "https://"
-    + "ovc.catastro.meh.es/ovcservweb/ovcswlocalizacionrc/ovccoordenadas.asmx/Consulta_CPMRC"
+CARTOCIUDAD_URL = (
+    "https://" + "www.cartociudad.es/geocoder/api/geocoder/findJsonp"
 )
 
 PNOA_YEARS = {
@@ -50,26 +50,76 @@ def get_catastro_data(ref_cat: str):
     rc14 = ref_cat.strip().upper()[:14]
     if len(rc14) < 14:
         return None
-    params = {"Provincia": "", "Municipio": "", "SRS": "EPSG:4326", "RC": rc14}
+
+    # 1. Primary: Spanish Catastro INSPIRE WFS (Returns exact parcel polygon + center)
+    wfs_params = {
+        "service": "wfs",
+        "version": "2.0.0",
+        "request": "GetFeature",
+        "STOREDQUERIE_ID": "GetParcel",
+        "refcat": rc14,
+        "srsname": "EPSG:4326",
+    }
     try:
         resp = requests.get(
-            CAT_OVC, params=params, headers=HEADERS, timeout=10, verify=False
+            CAT_WFS, params=wfs_params, headers=HEADERS, timeout=12, verify=False
         )
-        if resp.status_code == 200 and b"<xcen>" in resp.content:
+        if resp.status_code == 200 and b"posList" in resp.content:
             root = ET.fromstring(resp.content)
-            ns = {"cat": "http://meh.es"}
-            xcen = root.find(".//cat:xcen", ns)
-            ycen = root.find(".//cat:ycen", ns)
-            ldt = root.find(".//cat:ldt", ns)
-            if xcen is not None and ycen is not None:
+            pos_lists = root.findall(".//{*}posList")
+            polygons = []
+            all_lats, all_lons = [], []
+            for pl in pos_lists:
+                nums = [float(x) for x in pl.text.strip().split()]
+                # EPSG:4326 in GML 3.2 returns lat lon pairs
+                ring = [
+                    [nums[i], nums[i + 1]] for i in range(0, len(nums) - 1, 2)
+                ]
+                if ring:
+                    polygons.append(ring)
+                    all_lats.extend(pt[0] for pt in ring)
+                    all_lons.extend(pt[1] for pt in ring)
+            if all_lats and all_lons:
                 return {
-                    "lat": float(ycen.text),
-                    "lon": float(xcen.text),
-                    "address": ldt.text if ldt is not None else rc14,
+                    "lat": sum(all_lats) / len(all_lats),
+                    "lon": sum(all_lons) / len(all_lons),
+                    "polygons": polygons,
+                    "bounds": [
+                        [min(all_lats), min(all_lons)],
+                        [max(all_lats), max(all_lons)],
+                    ],
+                    "address": f"Parcela Catastral {rc14}",
                     "rc14": rc14,
                 }
     except Exception:
         pass
+
+    # 2. Fallback: Spanish IGN CartoCiudad Geocoder
+    try:
+        resp = requests.get(
+            CARTOCIUDAD_URL,
+            params={"q": rc14},
+            headers=HEADERS,
+            timeout=10,
+            verify=False,
+        )
+        txt = resp.text
+        if "(" in txt and ")" in txt:
+            import json
+
+            data = json.loads(txt[txt.find("(") + 1 : txt.rfind(")")])
+            if "lat" in data and "lng" in data:
+                return {
+                    "lat": float(data["lat"]),
+                    "lon": float(data["lng"]),
+                    "polygons": [],
+                    "bounds": None,
+                    "address": data.get("address") or data.get("muni") or rc14,
+                    "rc14": rc14,
+                }
+    except Exception:
+        pass
+
     return None
 
 
@@ -83,11 +133,9 @@ with st.sidebar:
     ref_input = st.text_input(
         "Referencia Catastral (14 or 20 chars)", value="07036A004000930000MP"
     )
-    use_manual_gps = st.checkbox(
-        "Manual GPS Override (if Catastro is down)", value=False
-    )
-    manual_lat = st.number_input("Latitude", value=39.615200, format="%.6f")
-    manual_lon = st.number_input("Longitude", value=2.750100, format="%.6f")
+    use_manual_gps = st.checkbox("Manual GPS Override", value=False)
+    manual_lat = st.number_input("Latitude", value=39.615560, format="%.6f")
+    manual_lon = st.number_input("Longitude", value=2.751450, format="%.6f")
 
     st.header("2. Compare Historical Years")
     year_left = st.selectbox(
@@ -98,7 +146,7 @@ with st.sidebar:
     )
 
     st.header("3. Official Overlays")
-    show_catastro = st.checkbox("Catastro Parcel Boundaries", value=True)
+    show_catastro = st.checkbox("All Catastro Parcel Boundaries", value=True)
     show_ptm = st.checkbox(
         "Mallorca PTM Zoning (SRG / ANEI / ARIP)", value=False
     )
@@ -121,6 +169,8 @@ if use_manual_gps:
     prop = {
         "lat": manual_lat,
         "lon": manual_lon,
+        "polygons": [],
+        "bounds": None,
         "address": f"Manual GPS ({ref_input})",
         "rc14": ref_input.strip()[:14],
     }
@@ -129,7 +179,7 @@ else:
 
 if prop:
     st.success(
-        f"**Property:** {prop['address']} | **GPS:** `{prop['lat']:.6f}, {prop['lon']:.6f}`"
+        f"**Property:** {prop['address']} | **Center GPS:** `{prop['lat']:.6f}, {prop['lon']:.6f}`"
     )
 
     map_col, calc_col = st.columns([3, 1])
@@ -184,12 +234,28 @@ if prop:
                 name="Catastro Parcelas",
                 fmt="image/png",
                 transparent=True,
-                opacity=0.85,
+                opacity=0.75,
             ).add_to(m)
 
-        folium.Marker(
-            [prop["lat"], prop["lon"]], tooltip=prop["rc14"]
-        ).add_to(m)
+        # Highlight the exact searched parcel polygon in bright cyan!
+        if prop.get("polygons"):
+            for ring in prop["polygons"]:
+                folium.Polygon(
+                    locations=ring,
+                    color="#00FFFF",
+                    weight=3,
+                    fill=True,
+                    fill_color="#00FFFF",
+                    fill_opacity=0.12,
+                    tooltip=f"Searched Parcel: {prop['rc14']}",
+                ).add_to(m)
+            if prop.get("bounds"):
+                m.fit_bounds(prop["bounds"])
+        else:
+            folium.Marker(
+                [prop["lat"], prop["lon"]], tooltip=prop["rc14"]
+            ).add_to(m)
+
         st_folium(m, width=950, height=600, returned_objects=[])
 
     with calc_col:
@@ -228,13 +294,3 @@ if prop:
             ):
                 nota_text = extract_pdf_text(pdf_file)
                 client = OpenAI(api_key=api_key)
-                prompt = f"Act as a Spanish real estate analyst in Mallorca. Audit Referencia Catastral {ref_input} ({prop['address']}), comparing {year_left} vs {year_right}. Notes: {user_notes}. Nota Simple: {nota_text[:12000]}"
-                response = client.chat.completions.create(
-                    model="gpt-4o-mini",
-                    messages=[{"role": "user", "content": prompt}],
-                )
-                st.markdown(response.choices[0].message.content)
-else:
-    st.warning(
-        "Could not reach Spanish Catastro servers from this cloud IP. Tick 'Manual GPS Override' in the left sidebar (Section 1) to load the map immediately!"
-    )
