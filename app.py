@@ -1,5 +1,4 @@
 import json
-import urllib3
 import xml.etree.ElementTree as ET
 import folium
 from folium.plugins import SideBySideLayers
@@ -8,6 +7,7 @@ from pypdf import PdfReader
 import requests
 import streamlit as st
 from streamlit_folium import st_folium
+import urllib3
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -38,8 +38,9 @@ PNOA_YEARS = {
 }
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 }
+
 
 @st.cache_data(ttl=3600)
 def get_catastro_data(ref_cat: str):
@@ -47,7 +48,6 @@ def get_catastro_data(ref_cat: str):
     if len(rc14) < 14:
         return None
 
-    # 1. Primary: Official Spanish Catastro OVC Web Service
     ovc_urls = [
         "https://meh.es",
         "http://meh.es",
@@ -74,9 +74,8 @@ def get_catastro_data(ref_cat: str):
         except Exception:
             continue
 
-    # 2. Fallback: Spanish IGN CartoCiudad Geocoder (JSON endpoint)
     try:
-        cc_url = "https://www.cartociudad.es/geocoder/api/geocoder/find"
+        cc_url = "https://cartociudad.es"
         resp = requests.get(
             cc_url,
             params={"q": rc14},
@@ -98,17 +97,20 @@ def get_catastro_data(ref_cat: str):
 
     return None
 
+
 def extract_pdf_text(uploaded_file):
     reader = PdfReader(uploaded_file)
     return "\n".join(page.extract_text() or "" for page in reader.pages)
 
-# --- SIDEBAR CONTROLS ---
+
 with st.sidebar:
     st.header("1. Property Lookup")
     ref_input = st.text_input(
         "Referencia Catastral (14 or 20 chars)", value="07036A004000930000MP"
     )
-    use_manual_gps = st.checkbox("Manual GPS Override (if Catastro is down)", value=False)
+    use_manual_gps = st.checkbox(
+        "Manual GPS Override (if Catastro is down)", value=False
+    )
     manual_lat = st.number_input("Latitude", value=39.615200, format="%.6f")
     manual_lon = st.number_input("Longitude", value=2.750100, format="%.6f")
 
@@ -139,7 +141,7 @@ with st.sidebar:
     )
     pdf_file = st.file_uploader("Upload Nota Simple PDF", type=["pdf"])
 
-# --- MAIN DISPLAY ---
+
 if use_manual_gps:
     prop = {
         "lat": manual_lat,
@@ -202,7 +204,7 @@ if prop:
 
         if show_catastro:
             folium.WmsTileLayer(
-                url="https://ovc.catastro.meh.es/Cartografia/WMS/ServidorWMS.aspx",
+                url="https://meh.es",
                 layers="Catastro",
                 name="Catastro Parcelas",
                 fmt="image/png",
@@ -229,7 +231,6 @@ if prop:
             delta="Legal Capacity OK" if remaining >= 0 else "Over Limit",
         )
 
-    # --- AI LEGAL AUDIT SECTION ---
     st.divider()
     st.subheader("🤖 AI Legal & Urban Planning Audit")
     user_notes = st.text_area(
@@ -272,3 +273,8 @@ if prop:
                 """
                 response = client.chat.completions.create(
                     model="gpt-4o-mini",
+                    messages=[{"role": "user", "content": prompt}],
+                )
+                st.markdown(response.choices[0].message.content)
+else:
+    st.warning(
