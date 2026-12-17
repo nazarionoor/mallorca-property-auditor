@@ -1,4 +1,5 @@
 import json
+import urllib3
 import xml.etree.ElementTree as ET
 import folium
 from folium.plugins import SideBySideLayers
@@ -8,6 +9,8 @@ import requests
 import streamlit as st
 from streamlit_folium import st_folium
 
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
 st.set_page_config(
     page_title="Spain & Mallorca Property Auditor", layout="wide"
 )
@@ -15,23 +18,27 @@ st.title("🏡 Interactive Property & Historical Aerial Auditor")
 
 PNOA_YEARS = {
     "Latest Official (2023/2024)": (
-        "https://www.ign.es/wms-inspire/pnoa-ma",
+        "https://ign.es",
         "OI.OrthoimageCoverage",
     ),
-    "2022": ("https://www.ign.es/wms/pnoa-historico", "PNOA2022"),
-    "2021": ("https://www.ign.es/wms/pnoa-historico", "PNOA2021"),
+    "2022": ("https://ign.es", "PNOA2022"),
+    "2021": ("https://ign.es", "PNOA2021"),
     "2018 (LUIB Cutoff Year)": (
-        "https://www.ign.es/wms/pnoa-historico",
+        "https://ign.es",
         "PNOA2018",
     ),
     "2015 (Pre-2018 Proof)": (
-        "https://www.ign.es/wms/pnoa-historico",
+        "https://ign.es",
         "PNOA2015",
     ),
-    "2012": ("https://www.ign.es/wms/pnoa-historico", "PNOA2012"),
-    "2010": ("https://www.ign.es/wms/pnoa-historico", "PNOA2010"),
-    "2008": ("https://www.ign.es/wms/pnoa-historico", "PNOA2008"),
-    "2006": ("https://www.ign.es/wms/pnoa-historico", "PNOA2006"),
+    "2012": ("https://ign.es", "PNOA2012"),
+    "2010": ("https://ign.es", "PNOA2010"),
+    "2008": ("https://ign.es", "PNOA2008"),
+    "2006": ("https://ign.es", "PNOA2006"),
+}
+
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 }
 
 @st.cache_data(ttl=3600)
@@ -42,16 +49,18 @@ def get_catastro_data(ref_cat: str):
 
     # 1. Primary: Official Spanish Catastro OVC Web Service
     ovc_urls = [
-        "https://minhap.gob.es",
         "https://meh.es",
+        "http://meh.es",
     ]
     params = {"Provincia": "", "Municipio": "", "SRS": "EPSG:4326", "RC": rc14}
     for url in ovc_urls:
         try:
-            resp = requests.get(url, params=params, timeout=8)
-            if resp.status_code == 200:
+            resp = requests.get(
+                url, params=params, headers=HEADERS, timeout=10, verify=False
+            )
+            if resp.status_code == 200 and b"<xcen>" in resp.content:
                 root = ET.fromstring(resp.content)
-                ns = {"cat": "http://www.catastro.meh.es/"}
+                ns = {"cat": "http://meh.es"}
                 xcen = root.find(".//cat:xcen", ns)
                 ycen = root.find(".//cat:ycen", ns)
                 ldt = root.find(".//cat:ldt", ns)
@@ -65,21 +74,27 @@ def get_catastro_data(ref_cat: str):
         except Exception:
             continue
 
-    # 2. Fallback: Spanish IGN CartoCiudad Official Geocoder
+    # 2. Fallback: Spanish IGN CartoCiudad Geocoder (JSON endpoint)
     try:
-        cc_url = "https://www.cartociudad.es/geocoder/api/geocoder/findJsonp"
-        cc_resp = requests.get(cc_url, params={"q": rc14}, timeout=10).text
-        json_str = cc_resp[cc_resp.find("(") + 1 : cc_resp.rfind(")")]
-        data = json.loads(json_str)
-        if "lat" in data and "lng" in data:
-            return {
-                "lat": float(data["lat"]),
-                "lon": float(data["lng"]),
-                "address": data.get("address") or data.get("muni") or rc14,
-                "rc14": rc14,
-            }
-    except Exception as e:
-        st.error(f"Lookup error: {e}")
+        cc_url = "https://www.cartociudad.es/geocoder/api/geocoder/find"
+        resp = requests.get(
+            cc_url,
+            params={"q": rc14},
+            headers=HEADERS,
+            timeout=10,
+            verify=False,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            if "lat" in data and "lng" in data:
+                return {
+                    "lat": float(data["lat"]),
+                    "lon": float(data["lng"]),
+                    "address": data.get("address") or data.get("muni") or rc14,
+                    "rc14": rc14,
+                }
+    except Exception:
+        pass
 
     return None
 
@@ -93,6 +108,9 @@ with st.sidebar:
     ref_input = st.text_input(
         "Referencia Catastral (14 or 20 chars)", value="07036A004000930000MP"
     )
+    use_manual_gps = st.checkbox("Manual GPS Override (if Catastro is down)", value=False)
+    manual_lat = st.number_input("Latitude", value=39.615200, format="%.6f")
+    manual_lon = st.number_input("Longitude", value=2.750100, format="%.6f")
 
     st.header("2. Compare Historical Years")
     year_left = st.selectbox(
@@ -122,7 +140,15 @@ with st.sidebar:
     pdf_file = st.file_uploader("Upload Nota Simple PDF", type=["pdf"])
 
 # --- MAIN DISPLAY ---
-prop = get_catastro_data(ref_input)
+if use_manual_gps:
+    prop = {
+        "lat": manual_lat,
+        "lon": manual_lon,
+        "address": f"Manual GPS ({ref_input})",
+        "rc14": ref_input.strip()[:14],
+    }
+else:
+    prop = get_catastro_data(ref_input)
 
 if prop:
     st.success(
@@ -176,7 +202,7 @@ if prop:
 
         if show_catastro:
             folium.WmsTileLayer(
-                url="https://meh.es",
+                url="https://ovc.catastro.meh.es/Cartografia/WMS/ServidorWMS.aspx",
                 layers="Catastro",
                 name="Catastro Parcelas",
                 fmt="image/png",
@@ -246,8 +272,3 @@ if prop:
                 """
                 response = client.chat.completions.create(
                     model="gpt-4o-mini",
-                    messages=[{"role": "user", "content": prompt}],
-                )
-                st.markdown(response.choices[0].message.content)
-else:
-    st.warning("Enter a valid 14- or 20-character Spanish Referencia Catastral.")
