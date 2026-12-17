@@ -16,25 +16,28 @@ st.set_page_config(
 )
 st.title("🏡 Interactive Property & Historical Aerial Auditor")
 
+IGN_LATEST = "https://" + "www.ign.es/wms-inspire/pnoa-ma"
+IGN_HIST = "https://" + "www.ign.es/wms/pnoa-historico"
+CAT_WMS = "https://" + "ovc.catastro.meh.es/Cartografia/WMS/ServidorWMS.aspx"
+IDEIB_PTM = (
+    "https://"
+    + "ideib.caib.es/geoserveis/services/public/GOIB_PTM_IB/MapServer/WMSServer"
+)
+CAT_OVC = (
+    "https://"
+    + "ovc.catastro.meh.es/ovcservweb/ovcswlocalizacionrc/ovccoordenadas.asmx/Consulta_CPMRC"
+)
+
 PNOA_YEARS = {
-    "Latest Official (2023/2024)": (
-        "https://ign.es",
-        "OI.OrthoimageCoverage",
-    ),
-    "2022": ("https://ign.es", "PNOA2022"),
-    "2021": ("https://ign.es", "PNOA2021"),
-    "2018 (LUIB Cutoff Year)": (
-        "https://ign.es",
-        "PNOA2018",
-    ),
-    "2015 (Pre-2018 Proof)": (
-        "https://ign.es",
-        "PNOA2015",
-    ),
-    "2012": ("https://ign.es", "PNOA2012"),
-    "2010": ("https://ign.es", "PNOA2010"),
-    "2008": ("https://ign.es", "PNOA2008"),
-    "2006": ("https://ign.es", "PNOA2006"),
+    "Latest Official (2023/2024)": (IGN_LATEST, "OI.OrthoimageCoverage"),
+    "2022": (IGN_HIST, "PNOA2022"),
+    "2021": (IGN_HIST, "PNOA2021"),
+    "2018 (LUIB Cutoff Year)": (IGN_HIST, "PNOA2018"),
+    "2015 (Pre-2018 Proof)": (IGN_HIST, "PNOA2015"),
+    "2012": (IGN_HIST, "PNOA2012"),
+    "2010": (IGN_HIST, "PNOA2010"),
+    "2008": (IGN_HIST, "PNOA2008"),
+    "2006": (IGN_HIST, "PNOA2006"),
 }
 
 HEADERS = {
@@ -47,54 +50,26 @@ def get_catastro_data(ref_cat: str):
     rc14 = ref_cat.strip().upper()[:14]
     if len(rc14) < 14:
         return None
-
-    ovc_urls = [
-        "https://meh.es",
-        "http://meh.es",
-    ]
     params = {"Provincia": "", "Municipio": "", "SRS": "EPSG:4326", "RC": rc14}
-    for url in ovc_urls:
-        try:
-            resp = requests.get(
-                url, params=params, headers=HEADERS, timeout=10, verify=False
-            )
-            if resp.status_code == 200 and b"<xcen>" in resp.content:
-                root = ET.fromstring(resp.content)
-                ns = {"cat": "http://meh.es"}
-                xcen = root.find(".//cat:xcen", ns)
-                ycen = root.find(".//cat:ycen", ns)
-                ldt = root.find(".//cat:ldt", ns)
-                if xcen is not None and ycen is not None:
-                    return {
-                        "lat": float(ycen.text),
-                        "lon": float(xcen.text),
-                        "address": ldt.text if ldt is not None else rc14,
-                        "rc14": rc14,
-                    }
-        except Exception:
-            continue
-
     try:
-        cc_url = "https://cartociudad.es"
         resp = requests.get(
-            cc_url,
-            params={"q": rc14},
-            headers=HEADERS,
-            timeout=10,
-            verify=False,
+            CAT_OVC, params=params, headers=HEADERS, timeout=10, verify=False
         )
-        if resp.status_code == 200:
-            data = resp.json()
-            if "lat" in data and "lng" in data:
+        if resp.status_code == 200 and b"<xcen>" in resp.content:
+            root = ET.fromstring(resp.content)
+            ns = {"cat": "http://meh.es"}
+            xcen = root.find(".//cat:xcen", ns)
+            ycen = root.find(".//cat:ycen", ns)
+            ldt = root.find(".//cat:ldt", ns)
+            if xcen is not None and ycen is not None:
                 return {
-                    "lat": float(data["lat"]),
-                    "lon": float(data["lng"]),
-                    "address": data.get("address") or data.get("muni") or rc14,
+                    "lat": float(ycen.text),
+                    "lon": float(xcen.text),
+                    "address": ldt.text if ldt is not None else rc14,
                     "rc14": rc14,
                 }
     except Exception:
         pass
-
     return None
 
 
@@ -194,7 +169,7 @@ if prop:
 
         if show_ptm:
             folium.WmsTileLayer(
-                url="https://caib.es",
+                url=IDEIB_PTM,
                 layers="0",
                 name="PTM Mallorca Zoning",
                 fmt="image/png",
@@ -204,7 +179,7 @@ if prop:
 
         if show_catastro:
             folium.WmsTileLayer(
-                url="https://meh.es",
+                url=CAT_WMS,
                 layers="Catastro",
                 name="Catastro Parcelas",
                 fmt="image/png",
@@ -253,27 +228,13 @@ if prop:
             ):
                 nota_text = extract_pdf_text(pdf_file)
                 client = OpenAI(api_key=api_key)
-                prompt = f"""
-                Act as a Spanish real estate and urban planning analyst specializing in Mallorca and Spain.
-                Analyze this property:
-                - Referencia Catastral: {ref_input}
-                - Location: {prop['address']}
-                - Comparison Years Viewed: {year_left} vs {year_right}
-                - Owner Notes: {user_notes}
-
-                Nota Simple Text:
-                {nota_text[:12000]}
-
-                Provide a clear, structured audit covering:
-                1. Registered square meters breakdown (living space, porches, terraces, pool, plot size).
-                2. Liens, mortgages, or legal notices (Cargas) found in the Nota Simple.
-                3. Urban planning risks (LUIB / pre-2018 vs post-2018 rules) and legalization options.
-                4. Expected bank appraisal (tasación) treatment.
-                5. Actionable checklist for an architect or real estate lawyer.
-                """
+                prompt = f"Act as a Spanish real estate analyst in Mallorca. Audit Referencia Catastral {ref_input} ({prop['address']}), comparing {year_left} vs {year_right}. Notes: {user_notes}. Nota Simple: {nota_text[:12000]}"
                 response = client.chat.completions.create(
                     model="gpt-4o-mini",
                     messages=[{"role": "user", "content": prompt}],
                 )
-    st.warning("Could not reach Spanish Catastro servers from this cloud IP. Tick 'Manual GPS Override' in the left sidebar (Section 1) to load the map immediately!")
-
+                st.markdown(response.choices[0].message.content)
+else:
+    st.warning(
+        "Could not reach Spanish Catastro servers from this cloud IP. Tick 'Manual GPS Override' in the left sidebar (Section 1) to load the map immediately!"
+    )
