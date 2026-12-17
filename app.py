@@ -275,6 +275,5 @@ if prop:
                     model="gpt-4o-mini",
                     messages=[{"role": "user", "content": prompt}],
                 )
-                st.markdown(response.choices[0].message.content)
-else:
-    st.warning(
+    st.warning("Could not reach Spanish Catastro servers from this cloud IP. Tick 'Manual GPS Override' in the left sidebar (Section 1) to load the map immediately!")
+
