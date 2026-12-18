@@ -38,15 +38,15 @@ PNOA_YEARS = {
 AI_PROVIDERS = {
     "Google Gemini (Free Key at aistudio.google.com)": {
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
-        "model": "gemini-2.5-flash",
+        "models": ["gemini-3-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
     },
     "Groq (Free Key at console.groq.com)": {
         "base_url": "https://api.groq.com/openai/v1",
-        "model": "llama-3.3-70b-versatile",
+        "models": ["llama-3.3-70b-versatile"],
     },
     "OpenAI (Paid Key at platform.openai.com)": {
         "base_url": "https://api.openai.com/v1",
-        "model": "gpt-4o-mini",
+        "models": ["gpt-4o-mini"],
     },
 }
 
@@ -131,6 +131,23 @@ def get_catastro_data(ref_cat: str):
 def extract_pdf_text(uploaded_file):
     reader = PdfReader(uploaded_file)
     return "\n".join(page.extract_text() or "" for page in reader.pages)
+
+
+def call_gemini_native(api_key: str, prompt: str, models: list):
+    last_err = None
+    for model_name in models:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+        resp = requests.post(
+            url,
+            headers={"x-goog-api-key": api_key.strip(), "Content-Type": "application/json"},
+            json={"contents": [{"parts": [{"text": prompt}]}]},
+            timeout=60,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            return data["candidates"][0]["content"]["parts"][0]["text"]
+        last_err = f"{model_name} -> HTTP {resp.status_code}: {resp.text[:300]}"
+    raise RuntimeError(last_err)
 
 
 with st.sidebar:
@@ -330,14 +347,21 @@ if prop:
             provider = AI_PROVIDERS[provider_name]
             with st.spinner("Running AI legal and urban planning audit..."):
                 try:
-                    client = OpenAI(
-                        api_key=api_key, base_url=provider["base_url"]
-                    )
-                    response = client.chat.completions.create(
-                        model=provider["model"],
-                        messages=[{"role": "user", "content": audit_prompt}],
-                    )
-                    st.markdown(response.choices[0].message.content)
+                    if "Google Gemini" in provider_name:
+                        result_text = call_gemini_native(
+                            api_key, audit_prompt, provider["models"]
+                        )
+                    else:
+                        client = OpenAI(
+                            api_key=api_key.strip(),
+                            base_url=provider["base_url"],
+                        )
+                        response = client.chat.completions.create(
+                            model=provider["models"][0],
+                            messages=[{"role": "user", "content": audit_prompt}],
+                        )
+                        result_text = response.choices[0].message.content
+                    st.markdown(result_text)
                 except Exception as e:
                     st.error(f"API error: {e}")
 else:
