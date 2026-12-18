@@ -289,5 +289,60 @@ if prop:
     )
 
     nota_text = extract_pdf_text(pdf_file) if pdf_file else ""
-    audit_prompt = f"""Act as a Spanish real estate and urban planning analyst specializing in Mallorca and Spain.
-Analyze this property:
+    audit_prompt = (
+        "Act as a Spanish real estate and urban planning analyst specializing in Mallorca and Spain.\n"
+        f"Analyze this property:\n"
+        f"- Referencia Catastral: {ref_input}\n"
+        f"- Location: {prop['address']}\n"
+        f"- Comparison Years Viewed: {year_left} vs {year_right}\n"
+        f"- Plot Surface: {plot_area} m2 | Built Area: {built_area} m2 | Porches: {porch_area} m2 | Max Allowed ({max_pct}%): {max_m2:.2f} m2\n"
+        f"- Owner Notes: {user_notes}\n\n"
+        f"Nota Simple Text:\n{nota_text[:12000] if nota_text else '[No PDF uploaded]'}\n\n"
+        "Provide a clear, structured audit covering:\n"
+        "1. Registered square meters breakdown (living space, porches, terraces, pool, plot size).\n"
+        "2. Liens, mortgages, or legal notices (Cargas) found in the Nota Simple.\n"
+        "3. Urban planning risks (LUIB / pre-2018 vs post-2018 rules) and legalization options.\n"
+        "4. Expected bank appraisal (tasacion) treatment.\n"
+        "5. Actionable checklist for an architect or real estate lawyer."
+    )
+
+    btn_col1, btn_col2 = st.columns(2)
+    with btn_col1:
+        run_ai = st.button(
+            "🔍 Run AI Audit (Using Free/Paid API Key)", type="primary"
+        )
+    with btn_col2:
+        gen_prompt = st.button(
+            "📋 Generate Prompt for Free Web Chat (No Key Needed)"
+        )
+
+    if gen_prompt:
+        st.info(
+            "Click the Copy icon in the top-right corner of the box below and paste it into free ChatGPT, Gemini, or Claude:"
+        )
+        st.code(audit_prompt, language="markdown")
+
+    if run_ai:
+        if not api_key:
+            st.warning(
+                "Enter a free API key from Google AI Studio or Groq in Section 5—or click 'Generate Prompt for Free Web Chat' without needing any key!"
+            )
+        else:
+            provider = AI_PROVIDERS[provider_name]
+            with st.spinner("Running AI legal and urban planning audit..."):
+                try:
+                    client = OpenAI(
+                        api_key=api_key, base_url=provider["base_url"]
+                    )
+                    response = client.chat.completions.create(
+                        model=provider["model"],
+                        messages=[{"role": "user", "content": audit_prompt}],
+                    )
+                    st.markdown(response.choices[0].message.content)
+                except Exception as e:
+                    st.error(f"API error: {e}")
+else:
+    st.warning(
+        "Could not fetch parcel automatically. Tick 'Manual GPS Override' in the left sidebar."
+    )
+
