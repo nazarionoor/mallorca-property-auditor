@@ -16,12 +16,20 @@ st.set_page_config(
 )
 st.title("🏡 Interactive Property & Historical Aerial Auditor")
 
-IGN_LATEST = "https://ign.es"
-IGN_HIST = "https://ign.es"
-CAT_WMS = "https://meh.es"
-CAT_WFS = "https://meh.es"
-IDEIB_PTM = "https://caib.es"
-CARTOCIUDAD_URL = "https://cartociudad.es"
+IGN_LATEST = "".join(["https://", "www.ign.es", "/wms-inspire/pnoa-ma"])
+IGN_HIST = "".join(["https://", "www.ign.es", "/wms/pnoa-historico"])
+CAT_WMS = "".join(
+    ["https://", "ovc.catastro.meh.es", "/Cartografia/WMS/ServidorWMS.aspx"]
+)
+CAT_WFS = "".join(["https://", "ovc.catastro.meh.es", "/INSPIRE/wfsCP.aspx"])
+IDEIB_PTM = "".join([
+    "https://",
+    "ideib.caib.es",
+    "/geoserveis/services/public/GOIB_PTM_IB/MapServer/WMSServer",
+])
+CARTOCIUDAD_URL = "".join(
+    ["https://", "www.cartociudad.es", "/geocoder/api/geocoder/findJsonp"]
+)
 
 PNOA_YEARS = {
     "Latest Official (2023/2024)": (IGN_LATEST, "OI.OrthoimageCoverage"),
@@ -37,15 +45,19 @@ PNOA_YEARS = {
 
 AI_PROVIDERS = {
     "Google Gemini (Free Key at https://google.com)": {
-        "base_url": "https://googleapis.com",
+        "base_url": "".join([
+            "https://",
+            "https://googleapis.com",
+            "/v1beta/openai/",
+        ]),
         "model": "gemini-2.5-flash",
     },
     "Groq (Free Key at https://groq.com)": {
-        "base_url": "https://groq.com",
+        "base_url": "".join(["https://", "https://groq.com", "/openai/v1"]),
         "model": "llama-3.3-70b-versatile",
     },
     "OpenAI (Paid Key at https://openai.com)": {
-        "base_url": "https://openai.com",
+        "base_url": "".join(["https://", "https://openai.com", "/v1"]),
         "model": "gpt-4o-mini",
     },
 }
@@ -61,7 +73,6 @@ def get_catastro_data(ref_cat: str):
     if len(rc14) < 14:
         return None
 
-    # 1. Primary: Spanish Catastro INSPIRE WFS (Returns exact parcel polygon + center)
     wfs_params = {
         "service": "wfs",
         "version": "2.0.0",
@@ -103,7 +114,6 @@ def get_catastro_data(ref_cat: str):
     except Exception:
         pass
 
-    # 2. Fallback: Spanish IGN CartoCiudad Geocoder
     try:
         resp = requests.get(
             CARTOCIUDAD_URL,
@@ -167,13 +177,14 @@ with st.sidebar:
 
     st.header("5. AI Audit & PDF Upload")
     pdf_file = st.file_uploader("Upload Nota Simple PDF", type=["pdf"])
-    provider_name = st.selectbox("Free / Paid AI Provider", list(AI_PROVIDERS.keys()))
+    provider_name = st.selectbox(
+        "Free / Paid AI Provider", list(AI_PROVIDERS.keys())
+    )
     api_key = st.text_input(
         "API Key (Optional - or use Free Prompt Generator below)",
         type="password",
         placeholder="Paste Gemini, Groq, or OpenAI key...",
     )
-
 
 if use_manual_gps:
     prop = {
@@ -290,59 +301,3 @@ if prop:
 
     nota_text = extract_pdf_text(pdf_file) if pdf_file else ""
     audit_prompt = (
-        "Act as a Spanish real estate and urban planning analyst specializing in Mallorca and Spain.\n"
-        f"Analyze this property:\n"
-        f"- Referencia Catastral: {ref_input}\n"
-        f"- Location: {prop['address']}\n"
-        f"- Comparison Years Viewed: {year_left} vs {year_right}\n"
-        f"- Plot Surface: {plot_area} m2 | Built Area: {built_area} m2 | Porches: {porch_area} m2 | Max Allowed ({max_pct}%): {max_m2:.2f} m2\n"
-        f"- Owner Notes: {user_notes}\n\n"
-        f"Nota Simple Text:\n{nota_text[:12000] if nota_text else '[No PDF uploaded]'}\n\n"
-        "Provide a clear, structured audit covering:\n"
-        "1. Registered square meters breakdown (living space, porches, terraces, pool, plot size).\n"
-        "2. Liens, mortgages, or legal notices (Cargas) found in the Nota Simple.\n"
-        "3. Urban planning risks (LUIB / pre-2018 vs post-2018 rules) and legalization options.\n"
-        "4. Expected bank appraisal (tasacion) treatment.\n"
-        "5. Actionable checklist for an architect or real estate lawyer."
-    )
-
-    btn_col1, btn_col2 = st.columns(2)
-    with btn_col1:
-        run_ai = st.button(
-            "🔍 Run AI Audit (Using Free/Paid API Key)", type="primary"
-        )
-    with btn_col2:
-        gen_prompt = st.button(
-            "📋 Generate Prompt for Free Web Chat (No Key Needed)"
-        )
-
-    if gen_prompt:
-        st.info(
-            "Click the Copy icon in the top-right corner of the box below and paste it into free ChatGPT, Gemini, or Claude:"
-        )
-        st.code(audit_prompt, language="markdown")
-
-    if run_ai:
-        if not api_key:
-            st.warning(
-                "Enter a free API key from Google AI Studio or Groq in Section 5—or click 'Generate Prompt for Free Web Chat' without needing any key!"
-            )
-        else:
-            provider = AI_PROVIDERS[provider_name]
-            with st.spinner("Running AI legal and urban planning audit..."):
-                try:
-                    client = OpenAI(
-                        api_key=api_key, base_url=provider["base_url"]
-                    )
-                    response = client.chat.completions.create(
-                        model=provider["model"],
-                        messages=[{"role": "user", "content": audit_prompt}],
-                    )
-                    st.markdown(response.choices[0].message.content)
-                except Exception as e:
-                    st.error(f"API error: {e}")
-else:
-    st.warning(
-        "Could not fetch parcel automatically. Tick 'Manual GPS Override' in the left sidebar."
-    )
-
