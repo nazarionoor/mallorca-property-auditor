@@ -1,4 +1,4 @@
-import re
+import json
 import xml.etree.ElementTree as ET
 import folium
 from folium.plugins import SideBySideLayers
@@ -16,17 +16,12 @@ st.set_page_config(
 )
 st.title("🏡 Interactive Property & Historical Aerial Auditor")
 
-IGN_LATEST = "https://" + "www.ign.es/wms-inspire/pnoa-ma"
-IGN_HIST = "https://" + "www.ign.es/wms/pnoa-historico"
-CAT_WMS = "https://" + "ovc.catastro.meh.es/Cartografia/WMS/ServidorWMS.aspx"
-CAT_WFS = "https://" + "ovc.catastro.meh.es/INSPIRE/wfsCP.aspx"
-IDEIB_PTM = (
-    "https://"
-    + "ideib.caib.es/geoserveis/services/public/GOIB_PTM_IB/MapServer/WMSServer"
-)
-CARTOCIUDAD_URL = (
-    "https://" + "www.cartociudad.es/geocoder/api/geocoder/findJsonp"
-)
+IGN_LATEST = "https://ign.es"
+IGN_HIST = "https://ign.es"
+CAT_WMS = "https://meh.es"
+CAT_WFS = "https://meh.es"
+IDEIB_PTM = "https://caib.es"
+CARTOCIUDAD_URL = "https://cartociudad.es"
 
 PNOA_YEARS = {
     "Latest Official (2023/2024)": (IGN_LATEST, "OI.OrthoimageCoverage"),
@@ -38,6 +33,21 @@ PNOA_YEARS = {
     "2010": (IGN_HIST, "PNOA2010"),
     "2008": (IGN_HIST, "PNOA2008"),
     "2006": (IGN_HIST, "PNOA2006"),
+}
+
+AI_PROVIDERS = {
+    "Google Gemini (Free Key at https://google.com)": {
+        "base_url": "https://googleapis.com",
+        "model": "gemini-2.5-flash",
+    },
+    "Groq (Free Key at https://groq.com)": {
+        "base_url": "https://groq.com",
+        "model": "llama-3.3-70b-versatile",
+    },
+    "OpenAI (Paid Key at https://openai.com)": {
+        "base_url": "https://openai.com",
+        "model": "gpt-4o-mini",
+    },
 }
 
 HEADERS = {
@@ -71,7 +81,6 @@ def get_catastro_data(ref_cat: str):
             all_lats, all_lons = [], []
             for pl in pos_lists:
                 nums = [float(x) for x in pl.text.strip().split()]
-                # EPSG:4326 in GML 3.2 returns lat lon pairs
                 ring = [
                     [nums[i], nums[i + 1]] for i in range(0, len(nums) - 1, 2)
                 ]
@@ -105,8 +114,6 @@ def get_catastro_data(ref_cat: str):
         )
         txt = resp.text
         if "(" in txt and ")" in txt:
-            import json
-
             data = json.loads(txt[txt.find("(") + 1 : txt.rfind(")")])
             if "lat" in data and "lng" in data:
                 return {
@@ -158,11 +165,14 @@ with st.sidebar:
     porch_area = st.number_input("Porches (m²)", value=83.76, step=5.0)
     max_pct = st.selectbox("Allowed Buildability %", [3.0, 2.0, 1.5], index=0)
 
-    st.header("5. AI Legal Audit Settings")
-    api_key = st.text_input(
-        "OpenAI API Key (Optional)", type="password", placeholder="sk-..."
-    )
+    st.header("5. AI Audit & PDF Upload")
     pdf_file = st.file_uploader("Upload Nota Simple PDF", type=["pdf"])
+    provider_name = st.selectbox("Free / Paid AI Provider", list(AI_PROVIDERS.keys()))
+    api_key = st.text_input(
+        "API Key (Optional - or use Free Prompt Generator below)",
+        type="password",
+        placeholder="Paste Gemini, Groq, or OpenAI key...",
+    )
 
 
 if use_manual_gps:
@@ -237,7 +247,6 @@ if prop:
                 opacity=0.75,
             ).add_to(m)
 
-        # Highlight the exact searched parcel polygon in bright cyan!
         if prop.get("polygons"):
             for ring in prop["polygons"]:
                 folium.Polygon(
@@ -279,18 +288,6 @@ if prop:
         height=70,
     )
 
-    if st.button("🔍 Run AI Legal Audit", type="primary"):
-        if not api_key:
-            st.warning(
-                "Please enter your OpenAI API key in the sidebar (Section 5) to run the AI audit."
-            )
-        elif not pdf_file:
-            st.warning(
-                "Please upload a Nota Simple PDF in the sidebar (Section 5) first."
-            )
-        else:
-            with st.spinner(
-                "Analyzing Nota Simple and urban planning parameters..."
-            ):
-                nota_text = extract_pdf_text(pdf_file)
-                client = OpenAI(api_key=api_key)
+    nota_text = extract_pdf_text(pdf_file) if pdf_file else ""
+    audit_prompt = f"""Act as a Spanish real estate and urban planning analyst specializing in Mallorca and Spain.
+Analyze this property:
