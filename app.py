@@ -38,7 +38,12 @@ PNOA_YEARS = {
 AI_PROVIDERS = {
     "Google Gemini (Free Key at aistudio.google.com)": {
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
-        "models": ["gemini-3-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
+        "models": [
+            "gemini-3.5-flash-lite",
+            "gemini-3.5-flash",
+            "gemini-3-flash-preview",
+            "gemini-2.5-flash",
+        ],
     },
     "Groq (Free Key at console.groq.com)": {
         "base_url": "https://api.groq.com/openai/v1",
@@ -133,13 +138,40 @@ def extract_pdf_text(uploaded_file):
     return "\n".join(page.extract_text() or "" for page in reader.pages)
 
 
-def call_gemini_native(api_key: str, prompt: str, models: list):
+def get_available_gemini_models(api_key: str):
+    try:
+        resp = requests.get(
+            "https://generativelanguage.googleapis.com/v1beta/models",
+            headers={"x-goog-api-key": api_key.strip()},
+            timeout=10,
+        )
+        if resp.status_code == 200:
+            models = resp.json().get("models", [])
+            valid = [
+                m["name"].replace("models/", "")
+                for m in models
+                if "generateContent" in m.get("supportedGenerationMethods", [])
+                and "flash" in m["name"].lower()
+            ]
+            if valid:
+                return valid
+    except Exception:
+        pass
+    return []
+
+
+def call_gemini_native(api_key: str, prompt: str, fallback_models: list):
+    discovered = get_available_gemini_models(api_key)
+    candidates = list(dict.fromkeys(fallback_models + discovered))
     last_err = None
-    for model_name in models:
+    for model_name in candidates:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
         resp = requests.post(
             url,
-            headers={"x-goog-api-key": api_key.strip(), "Content-Type": "application/json"},
+            headers={
+                "x-goog-api-key": api_key.strip(),
+                "Content-Type": "application/json",
+            },
             json={"contents": [{"parts": [{"text": prompt}]}]},
             timeout=60,
         )
